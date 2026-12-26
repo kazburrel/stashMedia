@@ -1,0 +1,24 @@
+tmp_dir = "storage/framework/air-inspections"
+
+[build]
+cmd = "go build -o ./storage/framework/air-inspections/main ."
+entrypoint = [
+    "./storage/framework/air-inspections/main",
+    "queue:work",
+    "--queue=inspections",
+    "--concurrency=1",
+    "--sleep=1",
+]
+include_ext = ["go"]
+include_file = ["go.mod", "go.sum", ".env"]
+exclude_dir = ["bootstrap/ssr", "node_modules", "public", "resources", "storage"]
+delay = 300
+send_interrupt = true
+kill_delay = "20s"
+
+[log]
+main_only = true
+
+[misc]
+clean_on_exit = true
+startup_banner = ""

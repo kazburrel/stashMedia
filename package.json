@@ -1,0 +1,40 @@
+{
+    "name": "stashmedia",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "concurrently --kill-others --names server,queue,inspect,schedule,vite --prefix-colors blue,green,cyan,yellow,magenta \"npm run dev:server\" \"npm run dev:queue\" \"npm run dev:inspect\" \"npm run dev:schedule\" \"npm run dev:vite\"",
+        "dev:server": "go run github.com/air-verse/air@v1.67.4",
+        "dev:queue": "go run github.com/air-verse/air@v1.67.4 -c .air.queue.toml",
+        "dev:vite": "vp dev",
+        "build": "vp build",
+        "types:check": "vue-tsc --noEmit",
+        "check": "vp check",
+        "check:fix": "vp check --fix",
+        "dev:schedule": "go run . schedule:work",
+        "dev:inspect": "go run github.com/air-verse/air@v1.67.4 -c .air.inspections.toml"
+    },
+    "dependencies": {
+        "@inertiajs/vite": "^3.8.0",
+        "@inertiajs/vue3": "^3.1.1",
+        "@tailwindcss/vite": "^4.3.3",
+        "tailwindcss": "^4.3.3",
+        "typescript": "^5.9.3",
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
+        "vue": "^3.5.46"
+    },
+    "devDependencies": {
+        "@types/node": "^22.13.5",
+        "@vitejs/plugin-vue": "^6.0.7",
+        "concurrently": "^10.0.6",
+        "laravel-vite-plugin": "^3.2.0",
+        "vite-plus": "1.8.0",
+        "vue-tsc": "^3.3.2"
+    },
+    "overrides": {
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+    },
+    "engines": {
+        "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+    }
+}
