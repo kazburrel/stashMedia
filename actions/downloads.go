@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -82,7 +83,8 @@ func InspectDownload(ctx context.Context, download models.Download, inspector me
 			return nil
 		}
 		for _, entry := range entries {
-			item := models.MediaItem{Metadata: entry.Metadata, ID: uuid.NewString(), DownloadID: download.ID, SourceID: entry.SourceID, Position: entry.Position, Title: entry.Title, Thumbnail: entry.Thumbnail, Kind: entry.Kind, DurationMS: entry.DurationMS, Format: "mp4", Status: models.Available}
+			options, _ := json.Marshal(entry.Qualities)
+			item := models.MediaItem{Quality: "original", GIFPreset: "balanced", QualityOptions: string(options), Metadata: entry.Metadata, ID: uuid.NewString(), DownloadID: download.ID, SourceID: entry.SourceID, Position: entry.Position, Title: entry.Title, Thumbnail: entry.Thumbnail, Kind: entry.Kind, DurationMS: entry.DurationMS, Format: "mp4", Status: models.Available}
 			if err := model.Create(ctx, &item); err != nil {
 				return err
 			}
@@ -97,10 +99,12 @@ func FailDownload(ctx context.Context, id string, cause error) error {
 }
 
 type Selection struct {
-	ID      string `json:"id"`
-	Format  string `json:"format"`
-	StartMS int64  `json:"start_ms"`
-	EndMS   int64  `json:"end_ms"`
+	Quality   string `json:"quality"`
+	GIFPreset string `json:"gif_preset"`
+	ID        string `json:"id"`
+	Format    string `json:"format"`
+	StartMS   int64  `json:"start_ms"`
+	EndMS     int64  `json:"end_ms"`
 }
 
 func SelectMedia(ctx context.Context, download models.Download, selection []Selection) ([]models.MediaItem, error) {
@@ -154,11 +158,23 @@ func SelectMedia(ctx context.Context, download models.Download, selection []Sele
 				if item.Status != models.Available && item.Status != models.Failed && item.Status != models.Cancelled {
 					return &InputError{"Only unprocessed, failed or cancelled items can be submitted."}
 				}
-				request := media.Request{Format: choice.Format, StartMS: choice.StartMS, EndMS: choice.EndMS}
+				quality, preset := choice.Quality, choice.GIFPreset
+				if quality == "" {
+					quality = "original"
+				}
+				if preset == "" {
+					preset = "balanced"
+				}
+				request := media.Request{Quality: quality, GIFPreset: preset, Format: choice.Format, StartMS: choice.StartMS, EndMS: choice.EndMS}
 				if err := request.Validate(item.DurationMS); err != nil {
 					return &InputError{err.Error()}
 				}
-				if err := model.Update(ctx, &item, db.Values{"run_id": uuid.NewString(), "selected": true, "format": choice.Format, "start_ms": choice.StartMS, "end_ms": choice.EndMS, "status": models.Queued, "progress": 0, "failure": "", "bytes": 0}); err != nil {
+				if choice.Format == "mp4" && item.Metadata != "" {
+					if _, err := media.PlanQuality(item.Metadata, quality); err != nil {
+						return &InputError{err.Error()}
+					}
+				}
+				if err := model.Update(ctx, &item, db.Values{"quality": quality, "gif_preset": preset, "width": 0, "height": 0, "run_id": uuid.NewString(), "selected": true, "format": choice.Format, "start_ms": choice.StartMS, "end_ms": choice.EndMS, "status": models.Queued, "progress": 0, "failure": "", "bytes": 0}); err != nil {
 					return err
 				}
 				selected = append(selected, item)

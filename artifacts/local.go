@@ -13,6 +13,14 @@ import (
 
 type Local struct{ Root string }
 
+func (s *Local) Publish(ctx context.Context, key Key, name string) error {
+	file, err := s.Open(ctx, key, name)
+	if err != nil {
+		return err
+	}
+	return file.Content.Close()
+}
+
 var segment = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 
 func (s *Local) directory(key Key) (string, error) {

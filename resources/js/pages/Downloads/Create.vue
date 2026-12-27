@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
-import { Head, Link, router, useForm, usePoll } from '@inertiajs/vue3';
+import { Link, router, useForm, usePoll, usePage } from '@inertiajs/vue3';
 import AppLayout from '../../components/AppLayout.vue';
+import DownloadGuide from '../../components/DownloadGuide.vue';
+import RecaptchaNotice from '../../components/RecaptchaNotice.vue';
+import { useRecaptcha } from '../../composables/useRecaptcha';
 
 type Download = {
     id: string;
@@ -12,7 +15,21 @@ type Download = {
     mp4_bytes: number;
     gif_bytes: number;
 };
+type Quality = {
+    value: string;
+    label: string;
+    width: number;
+    height: number;
+    estimated_bytes: number;
+    transcode: boolean;
+    supported: boolean;
+};
 type Item = {
+    qualities: Quality[];
+    quality: string;
+    gif_preset: string;
+    width: number;
+    height: number;
     id: string;
     position: number;
     title: string;
@@ -28,22 +45,51 @@ type Item = {
     failure: string;
     bytes: number;
 };
-type Choice = { id: string; format: 'mp4' | 'gif'; start_ms: number; end_ms: number };
-type Draft = { checked: boolean; format: 'mp4' | 'gif'; start: string | number; end: string | number };
+type Choice = {
+    id: string;
+    format: 'mp4' | 'gif';
+    start_ms: number;
+    end_ms: number;
+    quality: string;
+    gif_preset: string;
+};
+type Draft = {
+    checked: boolean;
+    format: 'mp4' | 'gif';
+    start: string | number;
+    end: string | number;
+    quality: string;
+    gif_preset: string;
+};
 const props = defineProps<{
     download: Download | null;
     items: Item[];
     missingTools: string[];
     downloadsEnabled: boolean;
 }>();
-const form = useForm({ url: props.download?.url ?? '', authorized: false });
+const page = usePage();
+const publicPage = computed(
+    () =>
+        page.props.publicPage as
+            | {
+                  path: string;
+                  heading: string;
+                  intro: string;
+                  sections: { title: string; text: string }[];
+                  faqs: { title: string; text: string }[];
+              }
+            | undefined,
+);
+const protection = useRecaptcha();
+const bulkQuality = ref('original');
+const form = useForm({ url: props.download?.url ?? '', authorized: false, recaptcha_token: '' });
 watch(
     () => form.url,
     () => {
         form.authorized = false;
     },
 );
-const selection = useForm<{ items: Choice[] }>({ items: [] });
+const selection = useForm<{ items: Choice[]; recaptcha_token: string }>({ items: [], recaptcha_token: '' });
 const drafts = reactive<Record<string, Draft>>({});
 const notice = ref('');
 const cancelling = ref('');
@@ -77,6 +123,11 @@ watch(
             if (!drafts[item.id])
                 drafts[item.id] = {
                     checked: true,
+                    quality:
+                        item.qualities?.find((quality) => quality.supported && quality.value === item.quality)?.value ??
+                        item.qualities?.find((quality) => quality.supported)?.value ??
+                        'original',
+                    gif_preset: item.gif_preset || 'balanced',
                     format: item.format,
                     start: item.start_ms / 1000,
                     end: item.end_ms > 0 ? item.end_ms / 1000 : Math.min(item.duration_ms || 30000, 30000) / 1000,
@@ -117,13 +168,30 @@ async function paste() {
         notice.value = 'Paste the link into the URL field using your keyboard or touch menu.';
     }
 }
-function inspect() {
+async function inspect() {
+    if (form.processing || protection.verifying.value) return;
     notice.value = '';
-    form.post('/downloads', { preserveScroll: true });
+    try {
+        form.recaptcha_token = await protection.token('inspect');
+        form.post('/downloads', {
+            preserveScroll: true,
+            onFinish: () => {
+                form.recaptcha_token = '';
+            },
+        });
+    } catch (error) {
+        form.setError(
+            'recaptcha_token',
+            error instanceof Error ? error.message : 'Verification failed. Please try again.',
+        );
+    }
 }
 function clipError(item: Item) {
     const draft = drafts[item.id];
-    if (draft.format !== 'gif') return '';
+    if (draft.format !== 'gif')
+        return item.qualities?.some((quality) => quality.value === draft.quality && quality.supported)
+            ? ''
+            : 'Choose an available video quality.';
     const start = Number(draft.start);
     const end = Number(draft.end);
     if (
@@ -139,9 +207,9 @@ function clipError(item: Item) {
     if (end * 1000 > (item.duration_ms || 600000)) return 'The end time exceeds the source duration.';
     return '';
 }
-function processItems(single?: Item) {
+async function processItems(single?: Item) {
     const items = single ? [single] : choices.value;
-    if (!props.download || items.length === 0 || selection.processing) return;
+    if (!props.download || items.length === 0 || selection.processing || protection.verifying.value) return;
     const invalid = items.find((item) => clipError(item));
     if (invalid) {
         selection.setError('items', `Media ${invalid.position}: ${clipError(invalid)}`);
@@ -150,11 +218,26 @@ function processItems(single?: Item) {
     selection.clearErrors();
     selection.items = items.map((item) => ({
         id: item.id,
+        quality: drafts[item.id].quality,
+        gif_preset: drafts[item.id].gif_preset,
         format: drafts[item.id].format,
         start_ms: drafts[item.id].format === 'gif' ? Math.round(Number(drafts[item.id].start) * 1000) : 0,
         end_ms: drafts[item.id].format === 'gif' ? Math.round(Number(drafts[item.id].end) * 1000) : 0,
     }));
-    selection.post(`/downloads/${props.download.id}/selections`, { preserveScroll: true });
+    try {
+        selection.recaptcha_token = await protection.token('process');
+        selection.post(`/downloads/${props.download.id}/selections`, {
+            preserveScroll: true,
+            onFinish: () => {
+                selection.recaptcha_token = '';
+            },
+        });
+    } catch (error) {
+        selection.setError(
+            'recaptcha_token',
+            error instanceof Error ? error.message : 'Verification failed. Please try again.',
+        );
+    }
 }
 function cancel(item?: Item) {
     if (!props.download || cancelling.value) return;
@@ -169,6 +252,38 @@ function cancel(item?: Item) {
         },
     });
 }
+const bulkOptions = computed(() => {
+    const videos = choices.value.filter((item) => drafts[item.id].format === 'mp4');
+    if (!videos.length) return [];
+    return (videos[0].qualities ?? []).filter(
+        (quality) =>
+            quality.supported &&
+            videos.every((item) =>
+                item.qualities?.some((option) => option.value === quality.value && option.supported),
+            ),
+    );
+});
+watch(
+    bulkOptions,
+    (options) => {
+        if (!options.some((option) => option.value === bulkQuality.value))
+            bulkQuality.value = options[0]?.value ?? 'original';
+    },
+    { immediate: true },
+);
+function applyQuality() {
+    if (!bulkOptions.value.some((option) => option.value === bulkQuality.value)) return;
+    choices.value
+        .filter((item) => drafts[item.id].format === 'mp4')
+        .forEach((item) => {
+            drafts[item.id].quality = bulkQuality.value;
+        });
+}
+function qualityLabel(quality: Quality) {
+    const resolution = quality.width && quality.height ? ` · ${quality.width}×${quality.height}` : '';
+    const estimate = quality.estimated_bytes > 0 ? ` · estimated ${bytes(quality.estimated_bytes)}` : '';
+    return quality.label + resolution + estimate + (quality.transcode ? ' · compression required' : '');
+}
 function label(item: Item) {
     return (
         (
@@ -176,7 +291,7 @@ function label(item: Item) {
                 available: 'Not processed',
                 queued: 'Queued',
                 downloading: 'Downloading',
-                converting: 'Converting GIF',
+                converting: 'Converting',
                 ready: 'Ready',
                 failed: 'Failed',
                 cancelled: 'Cancelled',
@@ -187,11 +302,16 @@ function label(item: Item) {
 </script>
 
 <template>
-    <Head title="X video & GIF downloader" />
     <AppLayout>
         <section class="intro">
-            <h1>X video & GIF downloader</h1>
-            <p>Paste a public post URL. Select the media and download it as MP4 or GIF.</p>
+            <h1>{{ !download && publicPage?.path ? publicPage.heading : 'Your media download' }}</h1>
+            <p>
+                {{
+                    !download && publicPage?.path
+                        ? publicPage.intro
+                        : 'Select media, choose an output and save completed files.'
+                }}
+            </p>
         </section>
         <section class="download-box" aria-label="Post URL">
             <form @submit.prevent="inspect">
@@ -222,12 +342,18 @@ function label(item: Item) {
                     <button
                         type="submit"
                         class="button primary"
-                        :disabled="form.processing || inspection || !downloadsEnabled || missingTools.length > 0"
+                        :disabled="
+                            form.processing ||
+                            protection.verifying.value ||
+                            inspection ||
+                            !downloadsEnabled ||
+                            missingTools.length > 0
+                        "
                         :aria-describedby="availabilityMessage ? 'download-availability' : undefined"
                         :title="availabilityMessage || undefined"
                     >
                         {{
-                            form.processing || inspection
+                            form.processing || protection.verifying.value || inspection
                                 ? 'Finding media…'
                                 : missingTools.length
                                   ? 'Setup required'
@@ -250,6 +376,10 @@ function label(item: Item) {
                     /><span>I own this media or have permission to download it.</span></label
                 >
                 <p v-if="form.errors.authorized" class="form-error" role="alert">{{ form.errors.authorized }}</p>
+                <p v-if="form.errors.recaptcha_token" class="form-error" role="alert">
+                    {{ form.errors.recaptcha_token }}
+                </p>
+                <RecaptchaNotice />
             </form>
             <p class="limits">
                 Public posts only · Up to 8 items · Sources up to 10 minutes / 100 MiB · GIF clips up to 30 seconds
@@ -304,6 +434,24 @@ function label(item: Item) {
                     </button>
                 </div>
             </div>
+            <p v-if="selection.errors.recaptcha_token" class="alert error" role="alert">
+                {{ selection.errors.recaptcha_token }}
+            </p>
+            <div v-if="bulkOptions.length" class="bulk-quality">
+                <label for="bulk-quality">Video quality for checked items</label
+                ><select id="bulk-quality" v-model="bulkQuality">
+                    <option v-for="option in bulkOptions" :key="option.value" :value="option.value">
+                        {{ option.label }}
+                    </option></select
+                ><button
+                    type="button"
+                    class="button small"
+                    :disabled="selection.processing || protection.verifying.value"
+                    @click="applyQuality"
+                >
+                    Apply to selected videos
+                </button>
+            </div>
             <p v-if="selection.errors.items" class="alert error" role="alert">{{ selection.errors.items }}</p>
             <div class="media-grid">
                 <article
@@ -317,7 +465,12 @@ function label(item: Item) {
                             ><input
                                 v-model="drafts[item.id].checked"
                                 type="checkbox"
-                                :disabled="pending(item) || item.duration_ms > 600000"
+                                :disabled="
+                                    selection.processing ||
+                                    protection.verifying.value ||
+                                    pending(item) ||
+                                    item.duration_ms > 600000
+                                "
                                 :aria-label="`Select media ${item.position}`"
                             /><strong>Media {{ item.position }}</strong></label
                         ><span class="type-tag"
@@ -338,6 +491,8 @@ function label(item: Item) {
                             v-else-if="item.status === 'ready' && item.format === 'gif' && !failedPreviews[item.id]"
                             :src="file(item)"
                             :alt="`GIF preview for media ${item.position}`"
+                            loading="lazy"
+                            decoding="async"
                             @error="failedPreviews[item.id] = true"
                         />
                         <img
@@ -357,7 +512,9 @@ function label(item: Item) {
                         <div class="status-row">
                             <span class="status-badge" :class="item.status">{{ label(item) }}</span
                             ><span v-if="item.status === 'ready'" class="muted"
-                                >{{ item.format.toUpperCase() }} · {{ bytes(item.bytes) }}</span
+                                >{{ item.format.toUpperCase() }} ·
+                                {{ item.width && item.height ? `${item.width}×${item.height} · ` : ''
+                                }}{{ bytes(item.bytes) }}</span
                             ><span v-if="pending(item)" class="muted">{{
                                 item.status === 'queued' ? 'Waiting' : `${item.progress}%`
                             }}</span>
@@ -388,10 +545,40 @@ function label(item: Item) {
                                 >Output format<select
                                     :id="`format-${item.id}`"
                                     v-model="drafts[item.id].format"
-                                    :disabled="selection.processing"
+                                    :disabled="selection.processing || protection.verifying.value"
                                 >
                                     <option value="mp4">MP4 video</option>
                                     <option value="gif">Animated GIF</option>
+                                </select></label
+                            >
+                            <label
+                                v-if="drafts[item.id].format === 'mp4'"
+                                :for="`quality-${item.id}`"
+                                class="format-label"
+                                >Video quality<select
+                                    :id="`quality-${item.id}`"
+                                    v-model="drafts[item.id].quality"
+                                    :disabled="selection.processing || protection.verifying.value"
+                                >
+                                    <option
+                                        v-for="option in item.qualities"
+                                        :key="option.value"
+                                        :value="option.value"
+                                        :disabled="!option.supported"
+                                    >
+                                        {{ qualityLabel(option) }}
+                                    </option>
+                                </select></label
+                            >
+                            <label v-else :for="`preset-${item.id}`" class="format-label"
+                                >GIF preset<select
+                                    :id="`preset-${item.id}`"
+                                    v-model="drafts[item.id].gif_preset"
+                                    :disabled="selection.processing || protection.verifying.value"
+                                >
+                                    <option value="small">Small · up to 320×480, 8 fps, 64 colours</option>
+                                    <option value="balanced">Balanced · up to 480×720, 12 fps, 128 colours</option>
+                                    <option value="high">High · up to 640×960, 15 fps, 192 colours</option>
                                 </select></label
                             >
                             <div v-if="drafts[item.id].format === 'gif'" class="trim-controls">
@@ -400,6 +587,7 @@ function label(item: Item) {
                                         >Start (seconds)<input
                                             :id="`start-${item.id}`"
                                             v-model="drafts[item.id].start"
+                                            :disabled="selection.processing || protection.verifying.value"
                                             type="number"
                                             min="0"
                                             :max="(item.duration_ms || 600000) / 1000"
@@ -409,6 +597,7 @@ function label(item: Item) {
                                         >End (seconds)<input
                                             :id="`end-${item.id}`"
                                             v-model="drafts[item.id].end"
+                                            :disabled="selection.processing || protection.verifying.value"
                                             type="number"
                                             min="0.1"
                                             :max="(item.duration_ms || 600000) / 1000"
@@ -426,7 +615,12 @@ function label(item: Item) {
                                 v-if="item.status === 'failed' || item.status === 'cancelled'"
                                 type="button"
                                 class="button retry"
-                                :disabled="selection.processing || !downloadsEnabled || !!clipError(item)"
+                                :disabled="
+                                    selection.processing ||
+                                    protection.verifying.value ||
+                                    !downloadsEnabled ||
+                                    !!clipError(item)
+                                "
                                 @click="processItems(item)"
                             >
                                 Retry item
@@ -455,7 +649,8 @@ function label(item: Item) {
                 <div>
                     <strong>{{ choices.length }} {{ choices.length === 1 ? 'item' : 'items' }} to process</strong>
                     <p class="muted">
-                        Two items run at a time. Completed files remain available if another item fails.
+                        Two downloads can run at a time; heavy conversions run one at a time. Completed files remain
+                        available if another item fails.
                     </p>
                 </div>
                 <div class="button-row">
@@ -463,10 +658,14 @@ function label(item: Item) {
                         v-if="choices.length"
                         type="button"
                         class="button primary"
-                        :disabled="selection.processing || !downloadsEnabled"
+                        :disabled="selection.processing || protection.verifying.value || !downloadsEnabled"
                         @click="processItems()"
                     >
-                        {{ selection.processing ? 'Submitting…' : `Process selected (${choices.length})` }}</button
+                        {{
+                            selection.processing || protection.verifying.value
+                                ? 'Submitting…'
+                                : `Process selected (${choices.length})`
+                        }}</button
                     ><a
                         v-if="archiveItems.length"
                         class="button"
@@ -484,17 +683,6 @@ function label(item: Item) {
             </p>
             <Link href="/" class="text-link">Submit another post</Link>
         </section>
-        <section v-if="!download" class="usage-notes">
-            <h2>How to download</h2>
-            <ol>
-                <li>Copy the URL of a public X post.</li>
-                <li>Paste it above and choose the media to save.</li>
-                <li>Choose MP4 or GIF, then download the files individually or as a ZIP.</li>
-            </ol>
-            <p>
-                Private posts and login-only media are not supported. Never submit X passwords or cookies.
-                <Link href="/legal/copyright">Copyright information</Link>
-            </p>
-        </section>
+        <DownloadGuide v-if="!download && publicPage?.path" :page="publicPage" />
     </AppLayout>
 </template>

@@ -43,7 +43,7 @@ func (j ProcessDownload) Failed(ctx context.Context, err error) error {
 }
 
 func withMediaSlot(ctx context.Context, run func() error) error {
-	return withSlot(ctx, "", 2, run)
+	return withSlot(ctx, "", services.From(ctx).MediaSlots, run)
 }
 
 func withSlot(ctx context.Context, kind string, slots int, run func() error) error {

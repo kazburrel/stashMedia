@@ -10,8 +10,13 @@ import (
 )
 
 type MediaItem struct {
-	Metadata string `json:"-"`
-	RunID    string `json:"-"`
+	Quality        string `json:"quality"`
+	GIFPreset      string `json:"gif_preset"`
+	QualityOptions string `json:"-"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	Metadata       string `json:"-"`
+	RunID          string `json:"-"`
 	model.Model
 	ID         string    `json:"id"`
 	DownloadID string    `json:"download_id"`

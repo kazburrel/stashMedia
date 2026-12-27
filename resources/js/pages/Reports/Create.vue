@@ -1,14 +1,31 @@
 <script setup lang="ts">
-import { Head, Link, useForm } from '@inertiajs/vue3';
+import { Link, useForm } from '@inertiajs/vue3';
 import AppLayout from '../../components/AppLayout.vue';
+import RecaptchaNotice from '../../components/RecaptchaNotice.vue';
+import { useRecaptcha } from '../../composables/useRecaptcha';
+const protection = useRecaptcha();
 defineProps<{ sent: boolean }>();
-const form = useForm({ url: '', request_id: '', email: '', reason: '' });
-function submit() {
-    form.post('/report', { preserveScroll: true, onSuccess: () => form.reset() });
+const form = useForm({ url: '', request_id: '', email: '', reason: '', recaptcha_token: '' });
+async function submit() {
+    if (form.processing || protection.verifying.value) return;
+    try {
+        form.recaptcha_token = await protection.token('report');
+        form.post('/report', {
+            preserveScroll: true,
+            onSuccess: () => form.reset(),
+            onFinish: () => {
+                form.recaptcha_token = '';
+            },
+        });
+    } catch (error) {
+        form.setError(
+            'recaptcha_token',
+            error instanceof Error ? error.message : 'Verification failed. Please try again.',
+        );
+    }
 }
 </script>
 <template>
-    <Head title="Report misuse" />
     <AppLayout
         ><section class="report-page">
             <h1>Report misuse</h1>
@@ -62,8 +79,12 @@ function submit() {
                     Reports are private and retained for up to 30 days.
                     <Link href="/legal/privacy">Privacy information</Link>
                 </p>
-                <button type="submit" class="button primary" :disabled="form.processing">
-                    {{ form.processing ? 'Submitting…' : 'Submit report' }}
+                <p v-if="form.errors.recaptcha_token" class="form-error" role="alert">
+                    {{ form.errors.recaptcha_token }}
+                </p>
+                <RecaptchaNotice />
+                <button type="submit" class="button primary" :disabled="form.processing || protection.verifying.value">
+                    {{ form.processing || protection.verifying.value ? 'Submitting…' : 'Submit report' }}
                 </button>
             </form>
             <Link href="/" class="text-link">Back to downloader</Link>

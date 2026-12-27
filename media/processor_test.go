@@ -49,9 +49,12 @@ func (f *fakeConverter) Probe(ctx context.Context, path string) (media.Info, err
 		if f.sourceInfo != nil {
 			return *f.sourceInfo, nil
 		}
-		return media.Info{DurationMS: f.sourceMS, Container: "mov,mp4,m4a,3gp,3g2,mj2", VideoCodec: "h264"}, nil
+		return media.Info{DurationMS: f.sourceMS, Container: "mov,mp4,m4a,3gp,3g2,mj2", Brand: "isom", VideoCodec: "h264"}, nil
 	}
 	return media.Info{DurationMS: f.request.EndMS - f.request.StartMS, Container: "gif", VideoCodec: "gif"}, nil
+}
+func (f *fakeConverter) Compress(context.Context, string, string, media.Request, media.Info, func(int) error) error {
+	return errors.New("unexpected compression")
 }
 func (f *fakeConverter) MP4(ctx context.Context, source, output string) error {
 	f.remuxed = true

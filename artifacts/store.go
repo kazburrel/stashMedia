@@ -22,6 +22,7 @@ type Reader interface {
 type Store interface {
 	Reader
 	Prepare(context.Context, Key) (media.Workspace, error)
+	Publish(context.Context, Key, string) error
 	Remove(context.Context, Key) error
 	RemoveDownload(context.Context, string) error
 	Usage(context.Context, Key) (int64, error)

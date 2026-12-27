@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -15,11 +16,15 @@ import (
 	"app/handlers/mediaitems"
 	"app/handlers/mediaselections"
 	"app/handlers/reports"
-	"go.laravel.com/middleware"
+	"app/handlers/search"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/", downloads.Create).Name("downloads.create")
+	route.Get("/twitter-video-downloader", downloads.Create)
+	route.Get("/twitter-gif-downloader", downloads.Create)
+	route.Get("/sitemap.xml", search.Show)
+	route.Get("/robots.txt", search.Show)
 	route.Post("/downloads", downloads.Store).Name("downloads.store").Middleware(middleware.ThrottlePerMinute(5).WithBucket("downloads"))
 	route.Get("/downloads/{download}", downloads.Show).Name("downloads.show")
 	route.Delete("/downloads/{download}", downloads.Destroy).Name("downloads.destroy")

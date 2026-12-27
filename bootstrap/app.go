@@ -6,6 +6,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
+	"go.laravel.com/head"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
@@ -18,11 +19,13 @@ import (
 	"app/models"
 	"app/resources"
 	"app/routes"
+	"app/seo"
 	"app/services"
 )
 
 func Options() laravel.Options {
 	return laravel.Options{
+		Errors: web.Errors{DontFlash: []string{"recaptcha_token"}},
 		Routes: laravel.Routes{
 			Web:      routes.Web,
 			API:      routes.API,
@@ -36,8 +39,10 @@ func Options() laravel.Options {
 				Share:     share,
 				ErrorPage: "Error",
 			})
+			m.Web.Append(seo.Middleware{BaseURL: cfg.App.URL})
 		},
 		Views: resources.Views,
+		Head:  head.Config{Defaults: head.Head{TitleTemplate: "%s · StashMedia", SiteName: "StashMedia", Type: "website", TwitterCard: "summary"}, Errors: func(int) head.Head { return head.Head{Robots: "noindex, nofollow"} }},
 
 		Drivers:    []db.Driver{postgres.Driver},
 		Migrations: migrations.All,
@@ -56,8 +61,11 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	page, _ := seo.Find(r.URL.Path)
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
+		"publicPage": page,
+		"recaptcha":  services.From(r).Recaptcha.Public(),
+		"name":       config.From(r).App.Name,
+		"status":     r.Session().Get("status"),
 	}, nil
 }

@@ -1,9 +1,8 @@
 package media_test
 
 import (
-	"app/artifacts"
-	"app/media"
 	"context"
+	"encoding/json"
 	"io"
 	"net/url"
 	"os"
@@ -13,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"app/artifacts"
+	"app/media"
 )
 
 type localToolRunner struct {
@@ -107,10 +109,10 @@ func TestPipelineWithAuthorisedSilentFixtureAndRealTools(t *testing.T) {
 		}
 		t.Logf("%s local processing=%s", format, time.Since(start))
 	}
-	if runner.inspections != 1 || runner.downloads != 2 || runner.conversions != 1 {
+	if runner.inspections != 1 || runner.downloads != 2 || runner.conversions != 2 {
 		t.Fatalf("inspections=%d, downloads=%d, conversions=%d", runner.inspections, runner.downloads, runner.conversions)
 	}
-	t.Log("observed: 1 initial extraction, 2 metadata-based downloads, 1 GIF conversion; no X or queue requests")
+	t.Log("observed: 1 initial extraction, 2 metadata-based downloads, 2 bounded GIF passes; no X or queue requests")
 	t.Run("remux transport stream without encoding", func(t *testing.T) {
 		transport := filepath.Join(dir, "transport.ts")
 		cmd := exec.CommandContext(t.Context(), tools[1], "-nostdin", "-hide_banner", "-loglevel", "error", "-i", source, "-c", "copy", "-f", "mpegts", transport)
@@ -129,8 +131,104 @@ func TestPipelineWithAuthorisedSilentFixtureAndRealTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		output, err := converter.Probe(t.Context(), workspace.Path("result.mp4"))
-		if err != nil || !output.MP4Container() || !output.MP4Codecs() || runner.conversions != 2 || runner.inspections != 1 {
+		if err != nil || !output.MP4Container() || !output.MP4Codecs() || runner.conversions != 3 || runner.inspections != 1 {
 			t.Fatalf("invalid remux: %+v, %v", output, err)
 		}
 	})
+	for _, preset := range []string{"small", "high"} {
+		t.Run("GIF "+preset, func(t *testing.T) {
+			workspace, err := files.Prepare(t.Context(), artifacts.Key{DownloadID: "post", ItemID: preset, RunID: "attempt"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := pipeline.Process(t.Context(), "https://x.com/i/status/123", workspace, media.Request{Metadata: entries[0].Metadata, SourceID: entries[0].SourceID, Position: 1, Format: "gif", Quality: "original", GIFPreset: preset, EndMS: 3000}, func(string, int) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings, _ := media.GIFPreset(preset)
+			if result.Width > 640 || result.Height > 360 || result.Width > settings.Width || result.Height > settings.Height {
+				t.Fatal("GIF was upscaled or exceeded preset")
+			}
+			if _, err := os.Stat(workspace.Path("palette.png")); !os.IsNotExist(err) {
+				t.Fatal("palette file was retained")
+			}
+			t.Logf("preset=%s actual=%dx%d bytes=%d", preset, result.Width, result.Height, result.Bytes)
+		})
+	}
+	if runner.inspections != 1 {
+		t.Fatal("GIF preset caused repeated extraction")
+	}
+
+}
+
+func TestRealQualityCompressionKeepsAudioAndUsesNoExtraExtraction(t *testing.T) {
+	if os.Getenv("STASHMEDIA_TOOL_TESTS") != "1" {
+		t.Skip("set STASHMEDIA_TOOL_TESTS=1 for generated silent media")
+	}
+	locate := func(tool string) string {
+		path, err := exec.LookPath("/opt/homebrew/bin/" + tool)
+		if err != nil {
+			path, err = exec.LookPath(tool)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	ffmpeg, probe, ytdlp := locate("ffmpeg"), locate("ffprobe"), locate("yt-dlp")
+	dir := t.TempDir()
+	source := filepath.Join(dir, "fixture.mp4")
+	cmd := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24", "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100", "-t", "4", "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", source)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate silent HD source: %v: %s", err, output)
+	}
+	runner := &localToolRunner{fixtureURL: (&url.URL{Scheme: "file", Path: source}).String(), ytdlp: ytdlp, ffmpeg: ffmpeg, ffprobe: probe}
+	converter := &media.FFmpeg{Runner: runner, Binary: ffmpeg, ProbeBinary: probe}
+	pipeline := &media.Processor{Extractor: &media.YTDLP{Runner: runner, Binary: ytdlp, FFmpegBinary: ffmpeg}, Converter: converter}
+	entries, err := pipeline.Inspect(t.Context(), "https://x.com/i/status/123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]any
+	if err := json.Unmarshal([]byte(entries[0].Metadata), &info); err != nil {
+		t.Fatal(err)
+	}
+	info["duration"] = 4
+	for _, raw := range info["formats"].([]any) {
+		format := raw.(map[string]any)
+		format["width"], format["height"], format["vcodec"], format["acodec"] = 1280, 720, "avc1", "mp4a"
+	}
+	data, _ := json.Marshal(info)
+	files := &artifacts.Local{Root: filepath.Join(dir, "outputs")}
+	var originalBytes int64
+	for _, quality := range []string{"original", "360"} {
+		workspace, err := files.Prepare(t.Context(), artifacts.Key{DownloadID: "post", ItemID: quality, RunID: "attempt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		result, err := pipeline.Process(t.Context(), "https://x.com/i/status/123", workspace, media.Request{Metadata: string(data), DurationMS: 4000, SourceID: "fixture", Position: 1, Format: "mp4", Quality: quality}, func(string, int) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		observed, err := converter.Probe(t.Context(), workspace.Path("result.mp4"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(observed.AudioCodecs) != 1 || observed.AudioCodecs[0] != "aac" {
+			t.Fatal("audio stream was lost")
+		}
+		if quality == "original" {
+			originalBytes = result.Bytes
+			if runner.conversions != 0 || result.Width != 1280 || result.Height != 720 {
+				t.Fatal("original path re-encoded")
+			}
+		} else if runner.conversions != 1 || result.Width != 640 || result.Height != 360 || result.Bytes >= originalBytes {
+			t.Fatalf("compression failed: %+v", result)
+		}
+		t.Logf("quality=%s actual=%dx%d bytes=%d processing=%s", quality, result.Width, result.Height, result.Bytes, time.Since(started))
+	}
+	if runner.inspections != 1 || runner.downloads != 2 {
+		t.Fatal("quality selection caused repeated extraction")
+	}
 }

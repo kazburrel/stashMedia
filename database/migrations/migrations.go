@@ -12,4 +12,5 @@ var All = []db.Migration{
 	{Name: "2026_12_27_000001_add_authorization_to_downloads", Run: addAuthorizationToDownloads},
 	{Name: "2026_12_27_000002_create_misuse_reports_table", Run: createMisuseReportsTable},
 	{Name: "2026_12_27_000003_add_media_metadata", Run: addMediaMetadata},
+	{Name: "2026_12_27_000004_add_media_quality", Run: addMediaQuality},
 }

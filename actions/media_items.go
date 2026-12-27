@@ -48,7 +48,7 @@ func ProcessMediaItem(ctx context.Context, item models.MediaItem, pipeline media
 	}()
 	lastStage, lastProgress := "", -1
 	started := time.Now()
-	request := media.Request{Metadata: item.Metadata, DurationMS: item.DurationMS, SourceID: item.SourceID, Position: item.Position, Format: item.Format, StartMS: item.StartMS, EndMS: item.EndMS}
+	request := media.Request{Quality: item.Quality, GIFPreset: item.GIFPreset, Metadata: item.Metadata, DurationMS: item.DurationMS, SourceID: item.SourceID, Position: item.Position, Format: item.Format, StartMS: item.StartMS, EndMS: item.EndMS}
 	result, err := pipeline.Process(runCtx, parent.URL, workspace, request, func(stage string, percent int) error {
 		if stage == lastStage && percent <= lastProgress {
 			return nil
@@ -65,6 +65,9 @@ func ProcessMediaItem(ctx context.Context, item models.MediaItem, pipeline media
 		lastStage, lastProgress = stage, percent
 		return nil
 	})
+	if err == nil {
+		err = files.Publish(runCtx, key, "result."+item.Format)
+	}
 	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	if err != nil {
@@ -80,7 +83,7 @@ func ProcessMediaItem(ctx context.Context, item models.MediaItem, pipeline media
 		}
 		return err
 	}
-	changed, err := db.Table("media_items").WhereEq("id", item.ID).WhereEq("run_id", item.RunID).WhereIn("status", []string{models.Downloading, models.Converting}).Update(ctx, db.Values{"status": models.Ready, "progress": 100, "bytes": result.Bytes, "duration_ms": result.DurationMS, "end_ms": result.EndMS, "updated_at": date.Now(ctx)})
+	changed, err := db.Table("media_items").WhereEq("id", item.ID).WhereEq("run_id", item.RunID).WhereIn("status", []string{models.Downloading, models.Converting}).Update(ctx, db.Values{"status": models.Ready, "progress": 100, "bytes": result.Bytes, "width": result.Width, "height": result.Height, "duration_ms": result.DurationMS, "end_ms": result.EndMS, "updated_at": date.Now(ctx)})
 	keep = err == nil && changed == 1
 	if err != nil {
 		return err

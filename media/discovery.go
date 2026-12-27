@@ -20,6 +20,7 @@ type Entry struct {
 	Title      string
 	Thumbnail  string
 	Kind       string
+	Qualities  []QualityOption
 	DurationMS int64
 }
 
@@ -31,11 +32,8 @@ type metadata struct {
 	Thumbnails []struct {
 		URL string `json:"url"`
 	} `json:"thumbnails"`
-	Formats []struct {
-		URL    string `json:"url"`
-		Vcodec string `json:"vcodec"`
-	} `json:"formats"`
-	Entries []metadata `json:"entries"`
+	Formats []sourceFormat `json:"formats"`
+	Entries []metadata     `json:"entries"`
 }
 
 var sourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
@@ -43,8 +41,9 @@ var sourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 const sourceFormatSelector = "bv*[ext=mp4][height<=?720]/bv*[ext=mp4][height<=1080]"
 
 type YTDLP struct {
-	Runner Runner
-	Binary string
+	Runner       Runner
+	Binary       string
+	FFmpegBinary string
 }
 
 func (p *YTDLP) Inspect(ctx context.Context, postURL string) ([]Entry, error) {
@@ -138,7 +137,26 @@ func (p *YTDLP) downloadMetadata(ctx context.Context, request Request, destinati
 		}
 		return progress(min(100, max(0, int(value))))
 	})
-	args := append(extractorArgs(), "--load-info-json", file.Name(), "--match-filters", "id = '"+request.SourceID+"'", "--newline", "--progress", "--progress-delta", "1", "--progress-template", "download:download:%(progress._percent_str)s", "--max-filesize", strconv.FormatInt(MaxInputBytes, 10), "--concurrent-fragments", "1", "--no-part", "--fixup", "never", "-f", sourceFormatSelector, "-S", "proto", "-o", destination)
+	selector := sourceFormatSelector
+	if request.Quality != "" {
+		quality := request.Quality
+		if request.Format == "gif" {
+			quality = map[string]string{"small": "360", "balanced": "480", "high": "720", "": "480"}[request.GIFPreset]
+			if _, err := PlanQuality(request.Metadata, quality); err != nil {
+				quality = "original"
+			}
+		}
+		plan, err := PlanQuality(request.Metadata, quality)
+		if err != nil {
+			return &Failure{Message: err.Error()}
+		}
+		selector = plan.Selector
+	}
+	args := append(extractorArgs(), "--load-info-json", file.Name(), "--match-filters", "id = '"+request.SourceID+"'", "--newline", "--progress", "--progress-delta", "1", "--progress-template", "download:download:%(progress._percent_str)s", "--max-filesize", strconv.FormatInt(MaxInputBytes, 10), "--concurrent-fragments", "1", "--no-part", "--fixup", "never", "-f", selector, "-S", "proto", "-o", destination)
+	args = append(args, "--merge-output-format", "mp4")
+	if p.FFmpegBinary != "" {
+		args = append(args, "--ffmpeg-location", p.FFmpegBinary)
+	}
 	if err := p.Runner.Run(ctx, updates, p.Binary, args...); err != nil {
 		if strings.Contains(err.Error(), "Requested format is not available") {
 			return &Failure{"No supported MP4 video stream is available at 1080p or below for this item.", err}
@@ -208,7 +226,7 @@ func parseEntries(data []byte) ([]Entry, error) {
 		if len(title) > 160 {
 			title = title[:160]
 		}
-		result = append(result, Entry{Metadata: string(snapshots[index]), SourceID: info.ID, Position: index + 1, Title: string(title), Thumbnail: thumb, Kind: kind, DurationMS: int64(math.Round(info.Duration * 1000))})
+		result = append(result, Entry{Qualities: QualityOptions(string(snapshots[index])), Metadata: string(snapshots[index]), SourceID: info.ID, Position: index + 1, Title: string(title), Thumbnail: thumb, Kind: kind, DurationMS: int64(math.Round(info.Duration * 1000))})
 	}
 	return result, nil
 }

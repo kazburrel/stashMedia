@@ -24,6 +24,7 @@ type Converter interface {
 	Probe(context.Context, string) (Info, error)
 	MP4(context.Context, string, string) error
 	GIF(context.Context, string, string, Request, func(int) error) error
+	Compress(context.Context, string, string, Request, Info, func(int) error) error
 }
 type Workspace interface {
 	Path(string) string
@@ -51,6 +52,8 @@ type Result struct {
 	Bytes      int64
 	DurationMS int64
 	EndMS      int64
+	Width      int
+	Height     int
 }
 type Failure struct {
 	Message string
@@ -66,6 +69,8 @@ func (e *Failure) Error() string {
 func (e *Failure) Unwrap() error { return e.Cause }
 
 type Request struct {
+	Quality    string
+	GIFPreset  string
 	Metadata   string
 	DurationMS int64
 	SourceID   string
@@ -76,6 +81,12 @@ type Request struct {
 }
 
 func (r Request) Validate(durationMS int64) error {
+	if _, err := qualityHeight(r.Quality); err != nil {
+		return err
+	}
+	if _, err := GIFPreset(r.GIFPreset); err != nil {
+		return err
+	}
 	if r.Format != "mp4" && r.Format != "gif" {
 		return errors.New("Choose MP4 or GIF.")
 	}
@@ -140,6 +151,27 @@ func (p *Processor) Process(ctx context.Context, url string, workspace Workspace
 		return Result{}, &Failure{Message: err.Error()}
 	}
 	if request.Format == "mp4" {
+		target, _ := qualityHeight(request.Quality)
+		if target > 0 && (shortEdge(info.Width, info.Height) > target || !info.MP4Codecs()) {
+			if err := progress("converting", 0); err != nil {
+				return Result{}, err
+			}
+			if err := p.Converter.Compress(ctx, workspace.Path("source.mp4"), workspace.Path("result.mp4"), request, info, func(percent int) error { return progress("converting", percent) }); err != nil {
+				return Result{}, err
+			}
+			output, err := p.Converter.Probe(ctx, workspace.Path("result.mp4"))
+			if err != nil || !output.MP4Container() || !output.MP4Codecs() || shortEdge(output.Width, output.Height) > target || output.Width > info.Width || output.Height > info.Height || abs(output.DurationMS-actualMS) > 300 {
+				return Result{}, &Failure{Message: "The compressed MP4 could not be validated.", Cause: err}
+			}
+			size, err = workspace.Size("result.mp4", MaxInputBytes-1)
+			if err != nil {
+				return Result{}, err
+			}
+			if err := workspace.Remove("source.mp4"); err != nil {
+				return Result{}, err
+			}
+			return Result{Bytes: size, DurationMS: actualMS, Width: output.Width, Height: output.Height}, nil
+		}
 		if !info.MP4Codecs() {
 			return Result{}, &Failure{Message: "The source codecs are not supported for MP4 output. Choose GIF instead."}
 		}
@@ -163,7 +195,7 @@ func (p *Processor) Process(ctx context.Context, url string, workspace Workspace
 				return Result{}, err
 			}
 		}
-		return Result{Bytes: size, DurationMS: actualMS}, nil
+		return Result{Bytes: size, DurationMS: actualMS, Width: info.Width, Height: info.Height}, nil
 	}
 	if err := progress("converting", 0); err != nil {
 		return Result{}, err
@@ -182,7 +214,7 @@ func (p *Processor) Process(ctx context.Context, url string, workspace Workspace
 	if err := workspace.Remove("source.mp4"); err != nil {
 		return Result{}, err
 	}
-	return Result{Bytes: size, DurationMS: actualMS, EndMS: request.EndMS}, nil
+	return Result{Bytes: size, DurationMS: actualMS, EndMS: request.EndMS, Width: output.Width, Height: output.Height}, nil
 }
 func abs(value int64) int64 {
 	if value < 0 {

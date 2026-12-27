@@ -1,0 +1,8 @@
+<header class="site-header"><a class="brand" href="/">StashMedia</a><nav aria-label="Main navigation"><a href="/twitter-video-downloader">Videos</a><a href="/twitter-gif-downloader">GIFs</a></nav></header>
+<main class="main-content">
+    <section class="intro"><h1>{{.Heading}}</h1><p>{{.Intro}}</p><a class="button primary" href="#app">Open downloader</a></section>
+    <section class="usage-notes" aria-label="Download guide">{{range .Sections}}<h2>{{.Title}}</h2><p>{{.Text}}</p>{{end}}</section>
+    <section class="usage-notes" aria-label="Frequently asked questions"><h2>Frequently asked questions</h2>{{range .FAQs}}<h3>{{.Title}}</h3><p>{{.Text}}</p>{{end}}</section>
+    <nav class="guide-links" aria-label="Downloader guides"><a href="/">All X media</a><a href="/twitter-video-downloader">Video download guide</a><a href="/twitter-gif-downloader">GIF download guide</a></nav>
+    <noscript><p>The guide is available without JavaScript. Enable JavaScript to inspect a post and manage downloads.</p></noscript>
+</main>

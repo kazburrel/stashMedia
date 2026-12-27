@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,27 +19,65 @@ type FFmpeg struct {
 	Binary, ProbeBinary string
 }
 
-func (p *FFmpeg) GIF(ctx context.Context, source, output string, request Request, progress func(int) error) error {
-	duration := float64(request.EndMS-request.StartMS) / 1000
-	updates := newProgressWriter(func(line string) error {
+func conversionProgress(durationMS int64, offset, span int, progress func(int) error) *progressWriter {
+	return newProgressWriter(func(line string) error {
 		if !strings.HasPrefix(line, "out_time_us=") {
 			return nil
 		}
 		value, err := strconv.ParseFloat(strings.TrimPrefix(line, "out_time_us="), 64)
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || durationMS <= 0 {
 			return nil
 		}
-		return progress(min(99, max(0, int(value/(duration*1000000)*100))))
+		return progress(min(99, offset+max(0, int(value/float64(durationMS*1000)*float64(span)))))
 	})
-	filter := "fps=12,scale=480:720:force_original_aspect_ratio=decrease:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=3"
-	err := p.Runner.Run(ctx, updates, p.Binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-protocol_whitelist", "file,pipe", "-ss", fmt.Sprintf("%.3f", float64(request.StartMS)/1000), "-i", source, "-t", fmt.Sprintf("%.3f", duration), "-an", "-filter_complex_threads", "1", "-filter_complex", filter, "-threads", "2", "-loop", "0", "-fs", strconv.FormatInt(MaxGIFBytes, 10), "-progress", "pipe:1", "-nostats", output)
+}
+
+func (p *FFmpeg) GIF(ctx context.Context, source, output string, request Request, progress func(int) error) error {
+	settings, err := GIFPreset(request.GIFPreset)
 	if err != nil {
+		return err
+	}
+	palette := filepath.Join(filepath.Dir(output), "palette.png")
+	defer os.Remove(palette)
+	duration := request.EndMS - request.StartMS
+	trim := []string{"-ss", fmt.Sprintf("%.3f", float64(request.StartMS)/1000), "-i", source, "-t", fmt.Sprintf("%.3f", float64(duration)/1000)}
+	base := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-protocol_whitelist", "file,pipe"}
+	filter := fmt.Sprintf("fps=%d,scale=w='min(iw,%d)':h='min(ih,%d)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos", settings.FPS, settings.Width, settings.Height)
+	first := append(append([]string{}, base...), trim...)
+	first = append(first, "-an", "-vf", fmt.Sprintf("%s,palettegen=max_colors=%d:stats_mode=diff", filter, settings.Colors), "-frames:v", "1", "-update", "1", "-threads", "1", "-progress", "pipe:1", "-nostats", palette)
+	if err := p.Runner.Run(ctx, conversionProgress(duration, 0, 45, progress), p.Binary, first...); err != nil {
+		return &Failure{"GIF palette generation failed. Try a shorter clip.", err}
+	}
+	if err := progress(45); err != nil {
+		return err
+	}
+	second := append(append([]string{}, base...), "-ss", fmt.Sprintf("%.3f", float64(request.StartMS)/1000), "-i", source, "-i", palette, "-t", fmt.Sprintf("%.3f", float64(duration)/1000))
+	second = append(second, "-an", "-filter_complex_threads", "1", "-filter_complex", fmt.Sprintf("[0:v]%s[v];[v][1:v]paletteuse=dither=bayer:bayer_scale=3", filter), "-threads", "1", "-loop", "0", "-fs", strconv.FormatInt(MaxGIFBytes, 10), "-progress", "pipe:1", "-nostats", output)
+	if err := p.Runner.Run(ctx, conversionProgress(duration, 45, 54, progress), p.Binary, second...); err != nil {
 		return &Failure{"GIF conversion failed. Try a shorter clip.", err}
 	}
 	return nil
 }
 
+func (p *FFmpeg) Compress(ctx context.Context, source, output string, request Request, info Info, progress func(int) error) error {
+	target, err := qualityHeight(request.Quality)
+	if err != nil || target <= 0 {
+		return errors.New("Choose a smaller video quality before compressing.")
+	}
+	width, height := fitDimensions(info.Width, info.Height, target)
+	if !boundedDimensions(width, height) || width > info.Width || height > info.Height {
+		return errors.New("Invalid compression dimensions.")
+	}
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-protocol_whitelist", "file,pipe", "-i", source, "-map", "0:v:0", "-map", "0:a:0?", "-vf", fmt.Sprintf("scale=%d:%d:flags=bicubic", width, height), "-filter_threads", "1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-fs", strconv.FormatInt(MaxInputBytes, 10), "-progress", "pipe:1", "-nostats", output}
+	if err := p.Runner.Run(ctx, conversionProgress(info.DurationMS, 0, 99, progress), p.Binary, args...); err != nil {
+		return &Failure{"Video compression failed. Try an existing source quality or Original.", err}
+	}
+	return nil
+}
+
 type Info struct {
+	Width       int
+	Height      int
 	DurationMS  int64
 	Container   string
 	Brand       string
@@ -46,7 +86,14 @@ type Info struct {
 }
 
 func (i Info) MP4Container() bool {
-	return slices.Contains(strings.Split(i.Container, ","), "mp4") && strings.TrimSpace(i.Brand) != "qt"
+	if !slices.Contains(strings.Split(i.Container, ","), "mp4") {
+		return false
+	}
+	brand := strings.ToLower(strings.TrimSpace(i.Brand))
+	if brand == "" {
+		return i.Container == "mp4"
+	}
+	return slices.Contains([]string{"isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "avc1", "mp41", "mp42", "dash", "m4v", "m4a", "f4v", "msnv", "cmfc", "cmfs"}, brand)
 }
 
 func (i Info) MP4Codecs() bool {
@@ -98,10 +145,11 @@ func (p *FFmpeg) Probe(ctx context.Context, path string) (Info, error) {
 			continue
 		}
 		videos++
-		if stream.Width <= 0 || stream.Height <= 0 || stream.Width > 1920 || stream.Height > 1080 {
+		if !boundedDimensions(stream.Width, stream.Height) {
 			return Info{}, errors.New("unsupported video dimensions")
 		}
 		result.VideoCodec = stream.Codec
+		result.Width, result.Height = stream.Width, stream.Height
 	}
 	if videos != 1 || result.VideoCodec == "" {
 		return Info{}, errors.New("unsupported video streams")

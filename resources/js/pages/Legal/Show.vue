@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { Head, Link } from '@inertiajs/vue3';
+import { Link } from '@inertiajs/vue3';
 import AppLayout from '../../components/AppLayout.vue';
 defineProps<{ section: 'privacy' | 'copyright' | 'terms' }>();
 const titles = { privacy: 'Privacy', copyright: 'Copyright & authorised use', terms: 'Terms of use' };
 </script>
 <template>
-    <Head :title="titles[section]" />
     <AppLayout
         ><article class="legal-page">
             <h1>{{ titles[section] }}</h1>
@@ -31,6 +30,21 @@ const titles = { privacy: 'Privacy', copyright: 'Copyright & authorised use', te
                     Only the originating browser session can access its job pages, previews and downloads. Sharing a
                     result-page URL does not grant access. Thumbnail images may load directly from X's media CDN, which
                     receives the network request. The server contacts X to inspect and fetch selected media.
+                </p>
+                <h2>Spam protection</h2>
+                <p>
+                    When enabled by the operator, Google reCAPTCHA v3 checks inspection, processing and report
+                    submissions. Google may process browser and device information and set cookies for risk analysis.
+                    Verification tokens are sent to Google and are not logged. When disabled, StashMedia does not load
+                    the reCAPTCHA script or make verification requests. Google’s
+                    <a href="https://policies.google.com/privacy" rel="noopener noreferrer" target="_blank"
+                        >Privacy Policy</a
+                    >
+                    and
+                    <a href="https://policies.google.com/terms" rel="noopener noreferrer" target="_blank"
+                        >Terms of Service</a
+                    >
+                    apply when reCAPTCHA is used.
                 </p>
                 <h2>Reports and logs</h2>
                 <p>

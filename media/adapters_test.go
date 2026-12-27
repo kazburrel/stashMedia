@@ -181,6 +181,8 @@ func TestMP4ContainerAndCodecValidation(t *testing.T) {
 	}{
 		{"MP4 H264 AAC", Info{Container: "mov,mp4,m4a,3gp,3g2,mj2", Brand: "isom", VideoCodec: "h264", AudioCodecs: []string{"aac"}}, true, true},
 		{"silent MP4", Info{Container: "mp4", VideoCodec: "h264"}, true, true},
+		{"3GP", Info{Container: "mov,mp4,m4a,3gp,3g2,mj2", Brand: "3gp6", VideoCodec: "h264"}, false, true},
+		{"ambiguous MOV family", Info{Container: "mov,mp4,m4a,3gp,3g2,mj2", VideoCodec: "h264"}, false, true},
 		{"QuickTime", Info{Container: "mov,mp4,m4a,3gp,3g2,mj2", Brand: "qt  ", VideoCodec: "h264"}, false, true},
 		{"transport stream", Info{Container: "mpegts", VideoCodec: "h264", AudioCodecs: []string{"aac"}}, false, true},
 		{"unsupported video", Info{Container: "mp4", VideoCodec: "vp9"}, true, false},

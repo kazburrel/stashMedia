@@ -164,7 +164,7 @@ func successfulMedia(duringConversion func() error) processtest.AnswerFunc {
 			if filepath.Base(cmd.Args[len(cmd.Args)-1]) == "result.gif" {
 				codec, container = "gif", "gif"
 			}
-			return processtest.Result{Output: fmt.Sprintf(`{"format":{"duration":%q,"format_name":%q},"streams":[{"codec_type":"video","codec_name":%q,"width":480,"height":270}]}`, duration, container, codec)}
+			return processtest.Result{Output: fmt.Sprintf(`{"format":{"duration":%q,"format_name":%q,"tags":{"major_brand":"isom"}},"streams":[{"codec_type":"video","codec_name":%q,"width":480,"height":270}]}`, duration, container, codec)}
 		case "ffmpeg":
 			if err := os.WriteFile(cmd.Args[len(cmd.Args)-1], []byte("GIF89a"), 0600); err != nil {
 				return processtest.Result{ExitCode: 1, ErrorOutput: err.Error()}
